@@ -1,6 +1,6 @@
 # Right Now DocSmith
 
-A document generator and organizing hub for **Kubuntu** designed for seamless USB syncing with **LibreOffice on Ubuntu Touch**.
+A document generator and organizing hub for **Kubuntu** designed for seamless USB syncing with **LibreOffice on Ubuntu Touch** using **Right Now Lasso**.
 
 ## Features
 - Create and organize `.odt`, `.ods`, `.odp`, `.docx`, `.xlsx`, `.pptx`, `.pdf`, `.txt`, and `.md` files.
@@ -14,6 +14,11 @@ Download the latest `.deb` from the **Releases** page, then run:
 
 ```bash
 sudo apt install ./right-now-docsmith_1.0.0_all.deb
+```
+
+## Sync Folder for Ubuntu Touch (Right Now Lasso)
+Point **Right Now Lasso** to sync this folder with your Ubuntu Touch phone:
+`~/.local/share/RightNowDocSmith/documents`
 
 ## Acknowledgments
 Built with coding assistance from Google Gemini.
