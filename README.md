@@ -14,3 +14,6 @@ Download the latest `.deb` from the **Releases** page, then run:
 
 ```bash
 sudo apt install ./right-now-docsmith_1.0.0_all.deb
+
+## Acknowledgments
+Built with coding assistance from Google Gemini.
