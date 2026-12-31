@@ -1,11 +1,14 @@
+# Right Now DocSmith — built with coding assistance from Google Gemini.
+import os
 import sys
 import json
+import shutil
 import subprocess
 from pathlib import Path
 from datetime import datetime
 
 from PyQt6.QtCore import Qt, QFileSystemWatcher, QTimer, QUrl
-from PyQt6.QtGui import QPixmap, QDesktopServices, QFont, QColor
+from PyQt6.QtGui import QPixmap, QDesktopServices, QFont, QColor, QIcon
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QHBoxLayout, QVBoxLayout,
     QListWidget, QListWidgetItem, QPushButton, QLabel, QLineEdit,
@@ -14,13 +17,19 @@ from PyQt6.QtWidgets import (
     QColorDialog
 )
 
-# --- Paths ---
-BASE_DIR = Path.home() / ".local" / "share" / "RightNowDocSmith"
+# --- Paths (Cross-Platform: Windows & Linux) ---
+if sys.platform == "win32":
+    BASE_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "RightNowDocSmith"
+else:
+    BASE_DIR = Path.home() / ".local" / "share" / "RightNowDocSmith"
+
 DOCS_DIR = BASE_DIR / "documents"
 THUMBS_DIR = BASE_DIR / "thumbnails"
 META_FILE = BASE_DIR / "metadata.json"
 
 SUPPORTED_EXTS = {".odt", ".ods", ".odp", ".docx", ".xlsx", ".pptx", ".pdf", ".txt", ".md"}
+
+SUBPROCESS_FLAGS = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 
 
 def ensure_dirs():
@@ -58,9 +67,57 @@ def set_doc_entry(metadata: dict, filename: str, tags: list[str], color: str | N
         metadata.pop(filename, None)
 
 
+def find_libreoffice() -> str | None:
+    """Finds LibreOffice executable on Windows or Linux."""
+    found = shutil.which("libreoffice") or shutil.which("soffice")
+    if found:
+        return found
+    if sys.platform == "win32":
+        candidates = [
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "LibreOffice" / "program" / "soffice.exe",
+            Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "LibreOffice" / "program" / "soffice.exe",
+        ]
+        for c in candidates:
+            if c.exists():
+                return str(c)
+    return None
+
+
+def pdf_first_page_to_png(pdf_path: Path, thumb_path: Path) -> bool:
+    """Renders page 1 of a PDF to PNG using pdftoppm (if available) or PyMuPDF."""
+    if shutil.which("pdftoppm"):
+        tmp_prefix = THUMBS_DIR / f"_tmp_{pdf_path.stem}"
+        subprocess.run(
+            ["pdftoppm", "-png", "-f", "1", "-l", "1", "-scale-to", "240", str(pdf_path), str(tmp_prefix)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=15,
+            creationflags=SUBPROCESS_FLAGS,
+        )
+        generated = next(THUMBS_DIR.glob(f"_tmp_{pdf_path.stem}*.png"), None)
+        if generated:
+            generated.replace(thumb_path)
+            return True
+
+    # Fallback: PyMuPDF (great for Windows without Poppler)
+    try:
+        import fitz  # pymupdf
+        doc = fitz.open(str(pdf_path))
+        if len(doc) > 0:
+            page = doc[0]
+            pix = page.get_pixmap(dpi=72)
+            pix.save(str(thumb_path))
+            doc.close()
+            return True
+        doc.close()
+    except Exception:
+        pass
+    return False
+
+
 # --- Document Generators ---
 def create_document(filename: str, fmt: str, title: str, body: str) -> Path:
-    safe_name = filename.strip().replace("/", "_")
+    safe_name = filename.strip().replace("/", "_").replace("\\", "_")
     if not safe_name.lower().endswith(fmt):
         safe_name += fmt
     out_path = DOCS_DIR / safe_name
@@ -183,30 +240,21 @@ def get_or_create_thumbnail(doc_path: Path) -> QPixmap | None:
         try:
             ext = doc_path.suffix.lower()
             if ext == ".pdf":
-                tmp_prefix = THUMBS_DIR / f"_tmp_{doc_path.stem}"
-                subprocess.run(
-                    ["pdftoppm", "-png", "-f", "1", "-l", "1", "-scale-to", "240", str(doc_path), str(tmp_prefix)],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15
-                )
-                generated = next(THUMBS_DIR.glob(f"_tmp_{doc_path.stem}*.png"), None)
-                if generated:
-                    generated.replace(thumb_path)
+                pdf_first_page_to_png(doc_path, thumb_path)
             elif ext in {".odt", ".docx", ".ods", ".xlsx", ".odp", ".pptx"}:
-                subprocess.run(
-                    ["libreoffice", "--headless", "--convert-to", "pdf", "--outdir", str(THUMBS_DIR), str(doc_path)],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20
-                )
-                tmp_pdf = THUMBS_DIR / f"{doc_path.stem}.pdf"
-                if tmp_pdf.exists():
-                    tmp_prefix = THUMBS_DIR / f"_tmp_{doc_path.stem}"
+                lo_bin = find_libreoffice()
+                if lo_bin:
                     subprocess.run(
-                        ["pdftoppm", "-png", "-f", "1", "-l", "1", "-scale-to", "240", str(tmp_pdf), str(tmp_prefix)],
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15
+                        [lo_bin, "--headless", "--convert-to", "pdf", "--outdir", str(THUMBS_DIR), str(doc_path)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=25,
+                        creationflags=SUBPROCESS_FLAGS,
                     )
-                    tmp_pdf.unlink(missing_ok=True)
-                    generated = next(THUMBS_DIR.glob(f"_tmp_{doc_path.stem}*.png"), None)
-                    if generated:
-                        generated.replace(thumb_path)
+                    tmp_pdf = THUMBS_DIR / f"{doc_path.stem}.pdf"
+                    if tmp_pdf.exists():
+                        pdf_first_page_to_png(tmp_pdf, thumb_path)
+                        tmp_pdf.unlink(missing_ok=True)
         except Exception:
             pass
 
@@ -260,11 +308,17 @@ class NewDocDialog(QDialog):
         layout.addRow(buttons)
 
     def _pick_color(self):
-        color = QColorDialog.getColor(QColor(self.selected_color) if self.selected_color else QColor("#2f3542"), self, "Pick Card Color")
+        color = QColorDialog.getColor(
+            QColor(self.selected_color) if self.selected_color else QColor("#2f3542"),
+            self,
+            "Pick Card Color",
+        )
         if color.isValid():
             self.selected_color = color.name()
             self.color_btn.setText(self.selected_color)
-            self.color_btn.setStyleSheet(f"background-color: {self.selected_color}; color: {'#000' if color.lightness() > 140 else '#fff'};")
+            self.color_btn.setStyleSheet(
+                f"background-color: {self.selected_color}; color: {'#000' if color.lightness() > 140 else '#fff'};"
+            )
 
     def _clear_color(self):
         self.selected_color = None
@@ -402,7 +456,7 @@ class DocSmithWindow(QMainWindow):
         side_layout.addWidget(sync_info)
 
         open_folder_btn = QPushButton("Open Sync Folder")
-        open_folder_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(DOCS_DIR))))
+        open_folder_btn.clicked.connect(lambda: self._open_doc(DOCS_DIR))
         side_layout.addWidget(open_folder_btn)
 
         splitter.addWidget(sidebar)
@@ -522,13 +576,16 @@ class DocSmithWindow(QMainWindow):
             self.refresh_all()
 
     def _open_doc(self, doc_path: Path):
-        try:
-            subprocess.Popen(["xdg-open", str(doc_path)], start_new_session=True)
-        except FileNotFoundError:
+        if sys.platform == "win32":
             try:
-                subprocess.Popen(["kde-open", str(doc_path)], start_new_session=True)
+                os.startfile(str(doc_path))
             except Exception as e:
                 QMessageBox.warning(self, "Could Not Open File", str(e))
+        else:
+            try:
+                subprocess.Popen(["xdg-open", str(doc_path)], start_new_session=True)
+            except FileNotFoundError:
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(doc_path)))
 
     def _edit_tags(self, doc_path: Path):
         entry = get_doc_entry(self.metadata, doc_path.name)
@@ -557,8 +614,26 @@ class DocSmithWindow(QMainWindow):
 
 if __name__ == "__main__":
     ensure_dirs()
+
+    # Tell Windows to use our custom taskbar icon instead of the default Python icon
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("rightnoworegon.docsmith.1.0")
+
     app = QApplication(sys.argv)
     app.setApplicationName("Right Now DocSmith")
+
+    # Resolve icon path whether running as a script or a PyInstaller .exe (prefer .ico over .svg)
+    res_dir = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    icon_path = res_dir / "docsmith-icon.ico"
+    if not icon_path.exists():
+        icon_path = res_dir / "docsmith-icon.svg"
+    icon = QIcon(str(icon_path)) if icon_path.exists() else None
+    if icon:
+        app.setWindowIcon(icon)
+
     win = DocSmithWindow()
+    if icon:
+        win.setWindowIcon(icon)
     win.show()
     sys.exit(app.exec())
